@@ -4,6 +4,7 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,4 +188,22 @@ func printableASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// DeviceID is a short, non-secret local identifier for a paired device,
+// derived from (but not revealing) its session room.
+func DeviceID(room [32]byte) string {
+	h := sha256.Sum256(append([]byte(protocolTag+" device id"), room[:]...))
+	return hex.EncodeToString(h[:6])
+}
+
+// PairingRequest is the phone's encrypted payload in pairing message 1.
+type PairingRequest struct {
+	Name string `json:"name"`
+}
+
+// PairingAccept is the viewer's encrypted payload in pairing message 2.
+type PairingAccept struct {
+	Room string `json:"room"`
+	Name string `json:"name"`
 }

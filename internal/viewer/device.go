@@ -1,0 +1,255 @@
+package viewer
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/jessehaemmerle/ios-screenshare/internal/link"
+	"github.com/jessehaemmerle/ios-screenshare/internal/proto"
+	"github.com/jessehaemmerle/ios-screenshare/internal/session"
+	"github.com/jessehaemmerle/ios-screenshare/internal/store"
+)
+
+const (
+	maxBackoff        = 30 * time.Second
+	keepAliveInterval = 15 * time.Second
+)
+
+// deviceLink keeps one paired phone's relay room connected.
+type deviceLink struct {
+	m            *Manager
+	dev          store.Device
+	id           string
+	relay, token string
+	ctx          context.Context
+	cancel       context.CancelFunc
+
+	mu       sync.Mutex
+	status   Status
+	conn     *link.Conn
+	t        *session.Transport
+	gen      uint64 // session generation, bumps on every new handshake
+	pingID   uint64
+	pingSent time.Time
+}
+
+func newDeviceLink(m *Manager, d store.Device, relay, token string) *deviceLink {
+	ctx, cancel := context.WithCancel(m.ctx)
+	return &deviceLink{m: m, dev: d, id: proto.DeviceID(d.Room), relay: relay, token: token,
+		ctx: ctx, cancel: cancel, status: Status{State: StateOffline}}
+}
+
+func (l *deviceLink) stop() { l.cancel() }
+
+func (l *deviceLink) getStatus() Status {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.status
+}
+
+func (l *deviceLink) setStatus(f func(*Status)) {
+	l.mu.Lock()
+	f(&l.status)
+	s := l.status
+	l.mu.Unlock()
+	l.m.sink.DeviceStatus(l.id, s)
+}
+
+func (l *deviceLink) run() {
+	defer l.setStatus(func(s *Status) { *s = Status{State: StateOffline} })
+	backoff := l.m.opts.Backoff
+	for l.ctx.Err() == nil {
+		conn, err := link.Dial(l.ctx, l.relay, l.token, l.dev.Room, link.RoleViewer)
+		if err != nil {
+			l.setStatus(func(s *Status) { *s = Status{State: StateOffline, Error: err.Error()} })
+		} else {
+			backoff = l.m.opts.Backoff
+			l.serve(conn)
+			conn.Close()
+		}
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+func (l *deviceLink) serve(conn *link.Conn) {
+	l.mu.Lock()
+	l.conn, l.t = conn, nil
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		l.conn, l.t = nil, nil
+		l.gen++
+		l.mu.Unlock()
+	}()
+	l.setStatus(func(s *Status) { *s = Status{State: StateWaiting} })
+	kctx, stopKeepAlive := context.WithCancel(l.ctx)
+	defer stopKeepAlive()
+	go conn.KeepAlive(kctx, keepAliveInterval)
+
+	ra := proto.NewReassembler(proto.MaxRecord)
+	for {
+		in, err := conn.Read(l.ctx)
+		if err != nil {
+			return
+		}
+		switch {
+		case in.Presence != nil && !*in.Presence:
+			l.endSession()
+		case in.Kind == proto.KindSessionHS1:
+			if l.accept(conn, in.Payload) {
+				ra = proto.NewReassembler(proto.MaxRecord)
+			}
+		case in.Kind == proto.KindTransport:
+			l.mu.Lock()
+			t := l.t
+			l.mu.Unlock()
+			if t == nil {
+				continue
+			}
+			pt, err := t.Open(in.Payload)
+			if err != nil {
+				// Tampering or desync: drop the connection so both sides
+				// start over with a fresh handshake.
+				l.m.log.Warn("session: decrypt failed, reconnecting", "device", l.id)
+				return
+			}
+			rec, done, err := ra.Add(pt)
+			if err != nil {
+				l.m.log.Warn("session: bad record, reconnecting", "device", l.id, "err", err)
+				return
+			}
+			if done {
+				l.dispatch(rec)
+			}
+		}
+	}
+}
+
+// accept authenticates a session handshake against the pinned phone key.
+func (l *deviceLink) accept(conn *link.Conn, msg1 []byte) bool {
+	res, err := session.NewResponder(proto.ModeSession, l.dev.Room, l.m.identity, nil)
+	if err != nil {
+		return false
+	}
+	_, peer, err := res.ReadMessage1(msg1)
+	if err != nil {
+		l.m.log.Warn("session: handshake failed", "device", l.id)
+		return false
+	}
+	if subtle.ConstantTimeCompare(peer[:], l.dev.PublicKey[:]) != 1 {
+		l.m.log.Warn("session: rejected unknown phone key", "device", l.id)
+		return false
+	}
+	m2, t, err := res.WriteMessage2(nil)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(l.ctx, 10*time.Second)
+	defer cancel()
+	if err := conn.Send(ctx, proto.KindSessionHS2, m2); err != nil {
+		return false
+	}
+	l.mu.Lock()
+	l.t = t
+	l.gen++
+	gen := l.gen
+	l.mu.Unlock()
+	l.setStatus(func(s *Status) { *s = Status{State: StateConnected} })
+	go l.pinger(gen)
+	return true
+}
+
+func (l *deviceLink) endSession() {
+	l.mu.Lock()
+	l.t = nil
+	l.gen++
+	l.mu.Unlock()
+	l.setStatus(func(s *Status) { *s = Status{State: StateWaiting} })
+}
+
+func (l *deviceLink) dispatch(rec []byte) {
+	switch proto.RecordType(rec[0]) {
+	case proto.RecVideoConfig:
+		if c, err := proto.ParseVideoConfig(rec); err == nil {
+			l.m.sink.VideoConfig(l.id, c)
+		}
+	case proto.RecVideoFrame:
+		if f, err := proto.ParseVideoFrame(rec); err == nil {
+			l.m.sink.VideoFrame(l.id, f)
+		}
+	case proto.RecControl:
+		c, err := proto.ParseControl(rec)
+		if err != nil {
+			return
+		}
+		switch c.T {
+		case "pong":
+			l.mu.Lock()
+			ok := c.ID == l.pingID && !l.pingSent.IsZero()
+			rtt := time.Since(l.pingSent)
+			l.mu.Unlock()
+			if ok {
+				l.setStatus(func(s *Status) { s.RTTMillis = float64(rtt.Microseconds()) / 1000 })
+			}
+		case "info":
+			model, osv := c.Model, c.OS
+			if proto.ValidateName(model) != nil {
+				model = ""
+			}
+			if proto.ValidateName(osv) != nil {
+				osv = ""
+			}
+			l.setStatus(func(s *Status) { s.Model, s.OS = model, osv })
+		case "bye":
+			l.endSession()
+		}
+	}
+}
+
+func (l *deviceLink) sendControl(c proto.Control) error {
+	l.mu.Lock()
+	conn, t := l.conn, l.t
+	l.mu.Unlock()
+	if conn == nil || t == nil {
+		return errors.New("device not connected")
+	}
+	rec, err := proto.MarshalControl(c)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(l.ctx, 5*time.Second)
+	defer cancel()
+	return conn.SendRecord(ctx, t, rec)
+}
+
+func (l *deviceLink) pinger(gen uint64) {
+	tk := time.NewTicker(l.m.opts.PingInterval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-tk.C:
+		}
+		l.mu.Lock()
+		if l.gen != gen {
+			l.mu.Unlock()
+			return
+		}
+		l.pingID++
+		id := l.pingID
+		l.pingSent = time.Now()
+		l.mu.Unlock()
+		if err := l.sendControl(proto.Control{T: "ping", ID: id}); err != nil {
+			return
+		}
+	}
+}
