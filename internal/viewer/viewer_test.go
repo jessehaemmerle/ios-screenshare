@@ -120,7 +120,7 @@ func (r *recorder) Pairing(ev PairingEvent) {
 		r.pairings <- ev
 	}
 }
-func (r *recorder) DevicesChanged()         { r.poke() }
+func (r *recorder) DevicesChanged() { r.poke() }
 
 func (r *recorder) waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()

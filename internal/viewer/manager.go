@@ -181,6 +181,17 @@ func (m *Manager) Configure(relay, token, pcName string) error {
 	return nil
 }
 
+// UpdateSettings is Configure where a nil token keeps the stored one.
+func (m *Manager) UpdateSettings(relay string, token *string, pcName string) error {
+	if token == nil {
+		m.mu.Lock()
+		t := m.state.Token
+		m.mu.Unlock()
+		token = &t
+	}
+	return m.Configure(relay, *token, pcName)
+}
+
 // Start connects all paired devices. Links stop when ctx ends.
 func (m *Manager) Start(ctx context.Context) {
 	m.mu.Lock()
