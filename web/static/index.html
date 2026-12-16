@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ScreenBridge</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="icon" href="data:,">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main class="stage" id="stage">
+    <div class="device" id="device" data-live="false">
+      <span class="tally" aria-hidden="true"></span>
+      <canvas id="screen" width="390" height="844" aria-label="iPhone-Bildschirm"></canvas>
+      <div class="empty" id="empty">
+        <p class="empty-title" id="empty-title">Warte auf dein iPhone</p>
+        <p id="empty-text">Starte auf dem iPhone die Übertragung: Kontrollzentrum öffnen, die Taste <em>Bildschirmaufnahme</em> lange drücken, <em>ScreenBridge</em> wählen und <em>Übertragung starten</em> tippen.</p>
+      </div>
+    </div>
+    <p class="stats" id="stats" aria-live="off"></p>
+    <div class="toolbar" role="toolbar" aria-label="Ansicht">
+      <button type="button" id="btn-fullscreen" title="Vollbild (F)">Vollbild</button>
+      <button type="button" id="btn-screenshot" title="Bildschirmfoto als PNG speichern">Bildschirmfoto</button>
+      <button type="button" id="btn-record" aria-pressed="false" title="Aufnahme als WebM speichern">Aufnehmen</button>
+      <label class="select">Qualität
+        <select id="quality">
+          <option value="sharp">Scharf</option>
+          <option value="balanced" selected>Ausgewogen</option>
+          <option value="lean">Sparsam</option>
+        </select>
+      </label>
+      <button type="button" id="btn-keyframe" title="Fordert ein vollständiges Bild an">Bild neu laden</button>
+    </div>
+  </main>
+
+  <aside class="desk">
+    <header class="desk-head">
+      <h1>ScreenBridge</h1>
+      <p class="conn" id="conn">Verbinde …</p>
+    </header>
+
+    <section aria-labelledby="h-devices">
+      <h2 id="h-devices">iPhones</h2>
+      <ul class="devices" id="devices"></ul>
+      <p class="hint" id="no-devices" hidden>Noch kein iPhone gekoppelt.</p>
+      <button type="button" class="primary" id="btn-pair">iPhone koppeln</button>
+    </section>
+
+    <details class="settings" id="settings">
+      <summary>Einstellungen</summary>
+      <form id="settings-form" autocomplete="off">
+        <label>Relay-Server
+          <input name="relay" type="url" placeholder="wss://relay.example.com" required spellcheck="false">
+        </label>
+        <label>Zugangstoken
+          <input name="token" type="password" placeholder="leer lassen = unverändert" spellcheck="false">
+        </label>
+        <label>Name dieses PCs
+          <input name="pcName" maxlength="64" required>
+        </label>
+        <p class="hint">Fingerabdruck dieses PCs: <code id="pc-fp">–</code></p>
+        <button type="submit">Speichern</button>
+      </form>
+    </details>
+    <p class="error" id="error" role="alert" hidden></p>
+  </aside>
+
+  <dialog id="pair-dialog" aria-labelledby="pair-title">
+    <form method="dialog" class="pair">
+      <h2 id="pair-title">iPhone koppeln</h2>
+      <div id="pair-scan">
+        <ol class="steps">
+          <li>Öffne <strong>ScreenBridge</strong> auf dem iPhone und tippe auf <em>PC koppeln</em>.</li>
+          <li>Scanne diesen Code. Er gilt einmal und läuft in <span id="pair-countdown">5:00</span> ab.</li>
+        </ol>
+        <img id="pair-qr" alt="Kopplungscode" width="300" height="300">
+        <p class="hint">Zeig diesen Code niemandem sonst: Wer ihn scannt, kann sich als iPhone anmelden.</p>
+      </div>
+      <div id="pair-confirm" hidden>
+        <p>„<strong id="pair-name"></strong>“ möchte sich koppeln.</p>
+        <p>Vergleiche den Code mit der Anzeige auf dem iPhone:</p>
+        <p class="fingerprint" id="pair-fp"></p>
+        <div class="row">
+          <button type="button" id="pair-reject">Ablehnen</button>
+          <button type="button" class="primary" id="pair-accept">Codes stimmen überein – koppeln</button>
+        </div>
+      </div>
+      <p id="pair-result" role="status"></p>
+      <button type="button" id="pair-close">Schließen</button>
+    </form>
+  </dialog>
+</body>
+</html>

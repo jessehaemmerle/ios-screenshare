@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go tests, vulnerability scan, builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: JS protocol parser vs. golden files
+        run: node --test web/test/proto.test.mjs
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Build release binaries
+        run: |
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/screenbridge-viewer-windows-$arch.exe ./cmd/viewer
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/screenbridge-relay-linux-$arch ./cmd/relay
+          done
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/screenbridge-viewer-macos-arm64 ./cmd/viewer
+          (cd dist && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenbridge-binaries
+          path: dist/
+
+  windows:
+    name: Windows (DPAPI, loopback UI)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./internal/store ./internal/localui ./internal/viewer ./cmd/...
+
+  e2e:
+    name: Browser end-to-end (real H.264 through Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg zbar-tools
+          npm install --no-save playwright@1.66.0
+          npx playwright install --with-deps chromium
+      - name: Run
+        run: |
+          mkdir -p bin shots
+          for c in relay viewer phonesim; do go build -o bin/$c ./cmd/$c; done
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=390x844:rate=30 -t 6 -c:v libx264 -bf 0 -g 60 \
+            -x264-params slices=1 -pix_fmt yuv420p test.h264
+          node web/test/e2e.mjs bin test.h264 shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: shots/
+
+  interop-linux:
+    name: Swift (Linux) tests + Go<->Swift interop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: scripts/swift-test-linux.sh
+      - run: scripts/interop.sh
+
+  relay-image:
+    name: Relay container + Caddy config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -f deploy/Dockerfile.relay -t screenbridge-relay .
+      - run: docker run --rm screenbridge-relay -gen-token
+      - name: Refuses plain HTTP on public interfaces
+        run: "! docker run --rm screenbridge-relay -listen :8080"
+      - name: Validate Caddyfile
+        run: docker run --rm -e RELAY_DOMAIN=relay.example.com -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  ios:
+    name: iOS app build + macOS Swift tests + interop over URLSession
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: ScreenBridgeKit tests (CryptoKit)
+        working-directory: ios/ScreenBridgeKit
+        run: swift test
+      - name: Interop with the real URLSessionWebSocketTask transport
+        run: |
+          (cd ios/ScreenBridgeKit && swift build --product sbphone)
+          SB_SWIFT_PHONE="$PWD/ios/ScreenBridgeKit/.build/debug/sbphone" \
+            go test -tags interop -count=1 -run TestInteropWithSwiftPhone -v ./internal/viewer
+      - name: Generate Xcode project
+        run: brew install xcodegen && cd ios && xcodegen generate
+      - name: Build app (unsigned)
+        run: |
+          xcodebuild -project ios/ScreenBridge.xcodeproj -scheme ScreenBridge -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package IPA for sideloading
+        run: scripts/package-ipa.sh build/Build/Products/Release-iphoneos/ScreenBridge.app ScreenBridge-unsigned.ipa
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenbridge-ios-unsigned-ipa
+          path: ScreenBridge-unsigned.ipa

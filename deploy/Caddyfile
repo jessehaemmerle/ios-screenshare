@@ -1,0 +1,24 @@
+# Caddy obtains and renews the TLS certificate automatically.
+{$RELAY_DOMAIN} {
+	tls {
+		protocols tls1.3
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	@relay path /v1/connect /healthz
+	handle @relay {
+		reverse_proxy relay:8080
+	}
+	handle {
+		respond 404
+	}
+	log {
+		# No query strings (room IDs) in access logs.
+		format filter {
+			request>uri delete
+			request>headers delete
+		}
+	}
+}

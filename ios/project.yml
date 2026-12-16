@@ -1,0 +1,77 @@
+# Generate the Xcode project with XcodeGen (https://github.com/yonaskolb/XcodeGen):
+#   brew install xcodegen && cd ios && xcodegen generate && open ScreenBridge.xcodeproj
+# Change SB_BUNDLE_ID to an identifier you own and set your DEVELOPMENT_TEAM.
+name: ScreenBridge
+options:
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SB_BUNDLE_ID: at.haemmerle.screenbridge
+    DEVELOPMENT_TEAM: ""
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
+packages:
+  ScreenBridgeKit:
+    path: ScreenBridgeKit
+targets:
+  ScreenBridge:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SB_BUNDLE_ID)
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    dependencies:
+      - package: ScreenBridgeKit
+        product: ScreenBridgeKit
+      - target: BroadcastExtension
+        embed: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: ScreenBridge
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: Die Kamera wird nur verwendet, um den Kopplungscode auf deinem PC zu scannen.
+        SBKeychainGroupSuffix: $(SB_BUNDLE_ID).shared
+        ITSAppUsesNonExemptEncryption: false
+    entitlements:
+      path: App/ScreenBridge.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)$(SB_BUNDLE_ID).shared]
+  BroadcastExtension:
+    type: app-extension
+    platform: iOS
+    sources: [BroadcastExtension]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SB_BUNDLE_ID).BroadcastExtension
+    dependencies:
+      - package: ScreenBridgeKit
+        product: ScreenBridgeKit
+      - sdk: ReplayKit.framework
+      - sdk: VideoToolbox.framework
+    info:
+      path: BroadcastExtension/Info.plist
+      properties:
+        CFBundleDisplayName: ScreenBridge
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SBKeychainGroupSuffix: $(SB_BUNDLE_ID).shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    entitlements:
+      path: BroadcastExtension/BroadcastExtension.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)$(SB_BUNDLE_ID).shared]
