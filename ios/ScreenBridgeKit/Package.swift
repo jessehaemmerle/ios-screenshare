@@ -18,6 +18,8 @@ let package = Package(
     dependencies: dependencies,
     targets: [
         .target(name: "ScreenBridgeKit", dependencies: kitDependencies),
+        // Command-line iPhone used by the cross-language interop test.
+        .executableTarget(name: "sbphone", dependencies: ["ScreenBridgeKit"]),
         .testTarget(name: "ScreenBridgeKitTests", dependencies: ["ScreenBridgeKit"]),
     ]
 )
