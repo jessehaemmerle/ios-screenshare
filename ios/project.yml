@@ -8,7 +8,7 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    SB_BUNDLE_ID: com.example.screenbridge
+    SB_BUNDLE_ID: at.haemmerle.screenbridge
     DEVELOPMENT_TEAM: ""
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
