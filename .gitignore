@@ -1,1 +1,3 @@
 deploy/.env
+ios/ScreenBridgeKit/.build/
+.swiftpm/
