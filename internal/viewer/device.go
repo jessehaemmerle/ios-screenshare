@@ -197,7 +197,11 @@ func (l *deviceLink) dispatch(rec []byte) {
 			rtt := time.Since(l.pingSent)
 			l.mu.Unlock()
 			if ok {
-				l.setStatus(func(s *Status) { s.RTTMillis = float64(rtt.Microseconds()) / 1000 })
+				// Windows' monotonic clock can tick in ~0.5 ms steps, so a fast
+				// loopback RTT may read as 0; keep "measured" distinguishable
+				// from "unknown" (0).
+				ms := max(float64(rtt.Microseconds())/1000, 0.01)
+				l.setStatus(func(s *Status) { s.RTTMillis = ms })
 			}
 		case "info":
 			model, osv := c.Model, c.OS
