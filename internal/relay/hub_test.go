@@ -308,7 +308,8 @@ func TestMaxRoomsLimit(t *testing.T) {
 	cfg := testConfig()
 	cfg.MaxRooms = 1
 	srv := startServer(t, cfg)
-	mustDial(t, srv, newRoomID(t), "phone")
+	first := mustDial(t, srv, newRoomID(t), "phone")
+	first.readPresence() // presence is sent from join: the room now exists
 	_, resp, err := dial(t, srv, newRoomID(t), "phone", "s3cret-token")
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("want 503, got err=%v resp=%v", err, resp)
