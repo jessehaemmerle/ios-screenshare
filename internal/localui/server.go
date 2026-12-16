@@ -2,8 +2,12 @@
 //
 // Defences against other web pages in the same browser and other local
 // users: exact Host check (DNS rebinding), exact Origin check (CSRF and
-// cross-site WebSocket hijacking), one-time login token exchanged for an
-// HttpOnly SameSite=Strict cookie, and a strict Content-Security-Policy.
+// cross-site WebSocket hijacking), a one-time login token exchanged for a
+// session secret that the page keeps in origin-scoped sessionStorage and
+// presents as the first WebSocket message, and a strict CSP.
+//
+// No cookies: cookies are not isolated by port, so a page served from any
+// other 127.0.0.1 port (e.g. by another local user) would receive them.
 package localui
 
 import (
@@ -29,8 +33,9 @@ import (
 )
 
 const (
-	cookieName    = "sb_session"
 	sendQueue     = 64
+	sessionTTL    = 24 * time.Hour
+	authTimeout   = 5 * time.Second
 	loginTokenTTL = 10 * time.Minute
 	maxSessions   = 16
 	keyframeEvery = 500 * time.Millisecond
@@ -58,7 +63,7 @@ type Server struct {
 	mu         sync.Mutex
 	ctl        Controller
 	logins     map[[32]byte]time.Time // hashed one-time tokens → expiry
-	sessions   map[[32]byte]time.Time // hashed cookies → creation
+	sessions   map[[32]byte]time.Time // hashed session secrets → creation
 	clients    map[*client]struct{}
 	configs    map[string]proto.VideoConfig
 	lastKeyReq map[string]time.Time
@@ -161,9 +166,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			delete(s.logins, k) // single use
 		}
 	}
-	var cookie string
+	var secret string
 	if ok {
-		cookie = randomToken()
+		secret = randomToken()
 		if len(s.sessions) >= maxSessions {
 			var oldest [32]byte
 			var t time.Time
@@ -174,23 +179,31 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			delete(s.sessions, oldest)
 		}
-		s.sessions[hash(cookie)] = now
+		s.sessions[hash(secret)] = now
 	}
 	s.mu.Unlock()
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	w.WriteHeader(http.StatusOK)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"session": secret})
 }
 
-func (s *Server) authenticated(r *http.Request) bool {
-	c, err := r.Cookie(cookieName)
-	if err != nil {
-		return false
+// expireSessionsBefore drops sessions that are older than sessionTTL at now.
+func (s *Server) expireSessionsBefore(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, created := range s.sessions {
+		if now.Sub(created) > sessionTTL {
+			delete(s.sessions, k)
+		}
 	}
-	got := hash(c.Value)
+}
+
+func (s *Server) validSession(secret string) bool {
+	s.expireSessionsBefore(time.Now())
+	got := hash(secret)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ok := false
@@ -202,13 +215,24 @@ func (s *Server) authenticated(r *http.Request) bool {
 	return ok
 }
 
+// authenticate waits for {"t":"auth","session":"…"} as the first message.
+func (s *Server) authenticate(ctx context.Context, conn *websocket.Conn) bool {
+	actx, cancel := context.WithTimeout(ctx, authTimeout)
+	defer cancel()
+	typ, data, err := conn.Read(actx)
+	if err != nil || typ != websocket.MessageText {
+		return false
+	}
+	var m struct {
+		T       string `json:"t"`
+		Session string `json:"session"`
+	}
+	return json.Unmarshal(data, &m) == nil && m.T == "auth" && s.validSession(m.Session)
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if !s.sameOrigin(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if !s.authenticated(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil) // library re-checks Origin vs Host
@@ -218,6 +242,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(16 << 10)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if !s.authenticate(ctx, conn) {
+		conn.Close(websocket.StatusPolicyViolation, "unauthorized")
+		return
+	}
 
 	cl := newClient()
 	s.mu.Lock()

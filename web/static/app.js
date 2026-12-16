@@ -47,32 +47,39 @@ function setLive(live) {
   el.device.dataset.live = String(live);
 }
 
-// --- Login: exchange the one-time token from the URL fragment for a cookie.
+// --- Login: exchange the one-time token from the URL fragment for a session
+// secret. It lives in sessionStorage, which (unlike cookies) is isolated per
+// origin including the port, so pages on other 127.0.0.1 ports cannot read it.
+const SESSION_KEY = 'screenbridge.session';
+
 async function login() {
   const m = location.hash.match(/^#t=([A-Za-z0-9_-]{20,})$/);
   history.replaceState(null, '', location.pathname); // never keep the token around
   if (!m) return;
   const r = await fetch('/api/session', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: m[1] }), credentials: 'same-origin',
+    body: JSON.stringify({ token: m[1] }), credentials: 'omit',
   });
-  if (!r.ok) showError('Der Anmeldelink ist abgelaufen. Drücke im ScreenBridge-Fenster Enter für einen neuen.');
+  if (!r.ok) {
+    showError('Der Anmeldelink ist abgelaufen. Drücke im ScreenBridge-Fenster Enter für einen neuen.');
+    return;
+  }
+  const { session } = await r.json();
+  sessionStorage.setItem(SESSION_KEY, session);
 }
 
 function connect() {
+  const session = sessionStorage.getItem(SESSION_KEY);
   const ws = new WebSocket(`ws://${location.host}/api/ws`);
   ws.binaryType = 'arraybuffer';
   state.ws = ws;
-  let opened = false;
-  ws.onopen = () => {
-    opened = true;
-    el.conn.textContent = 'Verbunden mit dem Viewer-Dienst';
-    showError('');
-  };
+  let authed = false;
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'auth', session: session || '' }));
   ws.onclose = () => {
     decoder.stop();
     setLive(false);
-    if (!opened) {
+    if (!authed) {
+      sessionStorage.removeItem(SESSION_KEY);
       el.conn.textContent = 'Nicht angemeldet';
       el.emptyTitle.textContent = 'Nicht angemeldet';
       el.emptyText.textContent = 'Drücke im ScreenBridge-Konsolenfenster Enter, um den Viewer neu zu öffnen.';
@@ -82,6 +89,11 @@ function connect() {
     setTimeout(connect, 1500);
   };
   ws.onmessage = (ev) => {
+    if (!authed) {
+      authed = true;
+      el.conn.textContent = 'Verbunden mit dem Viewer-Dienst';
+      showError('');
+    }
     if (typeof ev.data === 'string') onJSON(JSON.parse(ev.data));
     else onVideo(new Uint8Array(ev.data));
   };

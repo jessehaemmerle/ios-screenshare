@@ -94,20 +94,29 @@ func (e *env) req(t *testing.T, method, path, host, origin, body string, cookie 
 	return resp
 }
 
-func (e *env) login(t *testing.T) *http.Cookie {
+func (e *env) login(t *testing.T) string {
 	t.Helper()
 	tok := e.srv.NewLoginToken()
-	resp := e.req(t, "POST", "/api/session", "", e.origin, `{"token":"`+tok+`"}`, nil)
+	r, _ := http.NewRequest("POST", e.base+"/api/session", strings.NewReader(`{"token":"`+tok+`"}`))
+	r.Header.Set("Origin", e.origin)
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login status %d", resp.StatusCode)
 	}
-	for _, c := range resp.Cookies() {
-		if c.Name == cookieName {
-			return c
-		}
+	if len(resp.Cookies()) != 0 {
+		t.Fatal("login must not set cookies: they are shared by every 127.0.0.1 port")
 	}
-	t.Fatal("no session cookie")
-	return nil
+	var body struct {
+		Session string `json:"session"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || len(body.Session) < 40 {
+		t.Fatalf("no session secret in body: %v", err)
+	}
+	return body.Session
 }
 
 func TestForeignHostIsRejected(t *testing.T) {
@@ -150,25 +159,17 @@ func TestLoginTokenIsSingleUseAndOriginChecked(t *testing.T) {
 	if r := e.req(t, "POST", "/api/session", "", e.origin, `{"token":"wrong"}`, nil); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong token: %d", r.StatusCode)
 	}
-	r := e.req(t, "POST", "/api/session", "", e.origin, `{"token":"`+tok+`"}`, nil)
-	if r.StatusCode != http.StatusOK {
+	if r := e.req(t, "POST", "/api/session", "", e.origin, `{"token":"`+tok+`"}`, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("good token: %d", r.StatusCode)
-	}
-	var c *http.Cookie
-	for _, k := range r.Cookies() {
-		if k.Name == cookieName {
-			c = k
-		}
-	}
-	if c == nil || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("cookie flags wrong: %+v", c)
 	}
 	if r := e.req(t, "POST", "/api/session", "", e.origin, `{"token":"`+tok+`"}`, nil); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("reused token: %d", r.StatusCode)
 	}
 }
 
-func (e *env) dialWS(t *testing.T, origin string, cookie *http.Cookie) (*websocket.Conn, *http.Response, error) {
+// dialWS opens the UI WebSocket and, if session is non-empty, authenticates
+// with it as the first message.
+func (e *env) dialWS(t *testing.T, origin string, session string) (*websocket.Conn, *http.Response, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -176,32 +177,75 @@ func (e *env) dialWS(t *testing.T, origin string, cookie *http.Cookie) (*websock
 	if origin != "" {
 		h.Set("Origin", origin)
 	}
-	if cookie != nil {
-		h.Set("Cookie", cookie.Name+"="+cookie.Value)
-	}
 	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(e.base, "http")+"/api/ws", &websocket.DialOptions{HTTPHeader: h})
 	if c != nil {
 		c.SetReadLimit(4 << 20)
 		t.Cleanup(func() { c.CloseNow() })
+		if session != "" {
+			send(t, c, map[string]any{"t": "auth", "session": session})
+		}
 	}
 	return c, resp, err
 }
 
-func TestWebSocketRequiresCookieAndOrigin(t *testing.T) {
-	e := start(t)
-	if _, resp, err := e.dialWS(t, e.origin, nil); err == nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("no cookie: %v", resp)
+// expectClosed asserts the server sends nothing and closes the socket.
+func expectClosed(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	typ, b, err := c.Read(ctx)
+	if err == nil {
+		t.Fatalf("unauthenticated socket received %v %q", typ, b)
 	}
-	c := e.login(t)
-	if _, resp, err := e.dialWS(t, "https://evil.example", c); err == nil || resp.StatusCode != http.StatusForbidden {
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("unauthenticated socket was not closed")
+	}
+}
+
+func TestWebSocketRequiresSessionSecretAndOrigin(t *testing.T) {
+	e := start(t)
+	sess := e.login(t)
+	if _, resp, err := e.dialWS(t, "https://evil.example", sess); err == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("foreign origin: %v", resp)
 	}
-	if _, _, err := e.dialWS(t, e.origin, &http.Cookie{Name: cookieName, Value: "forged"}); err == nil {
-		t.Fatal("forged cookie accepted")
-	}
-	if _, _, err := e.dialWS(t, e.origin, c); err != nil {
+	c, _, err := e.dialWS(t, e.origin, "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	send(t, c, map[string]any{"t": "pair"}) // commands before auth are not executed
+	expectClosed(t, c)
+	if e.ctl.paired {
+		t.Fatal("command executed before authentication")
+	}
+	c, _, _ = e.dialWS(t, e.origin, "forged-forged-forged-forged-forged-forged-forg")
+	expectClosed(t, c)
+	c, _, err = e.dialWS(t, e.origin, sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readJSON(t, c, "settings")
+}
+
+// A page on any other 127.0.0.1 port is same-site and would receive cookies;
+// the credential must therefore never be ambient (review finding C1).
+func TestOtherLoopbackPortGetsNoCredential(t *testing.T) {
+	e := start(t)
+	tok := e.srv.NewLoginToken()
+	r := e.req(t, "POST", "/api/session", "", e.origin, `{"token":"`+tok+`"}`, nil)
+	if len(r.Header.Values("Set-Cookie")) != 0 {
+		t.Fatal("Set-Cookie must not be used")
+	}
+}
+
+func TestSessionsExpire(t *testing.T) {
+	e := start(t)
+	sess := e.login(t)
+	e.srv.expireSessionsBefore(time.Now().Add(sessionTTL + time.Minute))
+	c, _, err := e.dialWS(t, e.origin, sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectClosed(t, c)
 }
 
 func readJSON(t *testing.T, c *websocket.Conn, want string) map[string]any {
@@ -353,5 +397,3 @@ func TestSlowBrowserDropsUntilNextKeyframe(t *testing.T) {
 		t.Fatal("keyframe must resume the stream")
 	}
 }
-
-var _ = errors.New
