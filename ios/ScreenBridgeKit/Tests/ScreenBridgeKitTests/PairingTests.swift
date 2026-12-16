@@ -56,3 +56,15 @@ final class PairingTests: XCTestCase {
         XCTAssertEqual(url.absoluteString, "wss://relay.example.com/base/v1/connect?room=\(encodeRoom(Fixtures.seq(32)))&role=phone")
     }
 }
+
+final class NameTests: XCTestCase {
+    // Review M6/M8: names are cut by UTF-8 bytes (the PC's limit) and
+    // stripped of control/format characters before they are sent.
+    func testSanitizeName() {
+        XCTAssertEqual(sanitizeName(String(repeating: "ä", count: 40), fallback: "iPhone"), String(repeating: "ä", count: 32))
+        XCTAssertEqual(sanitizeName("  iPhone\u{202E}  ", fallback: "iPhone"), "iPhone")
+        XCTAssertEqual(sanitizeName("\u{200B}", fallback: "iPhone"), "iPhone")
+        XCTAssertNoThrow(try validateName(sanitizeName(String(repeating: "😀", count: 30), fallback: "x")))
+        XCTAssertThrowsError(try validateName("a\u{200B}b"))
+    }
+}

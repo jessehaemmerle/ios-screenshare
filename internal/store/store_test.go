@@ -50,7 +50,7 @@ func TestFileIsPrivateAndHasNoPlaintextSecrets(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("permissions are ACL based on Windows; DPAPI covers secrecy")
 	}
-	p := filepath.Join(t.TempDir(), "state.bin")
+	p := filepath.Join(t.TempDir(), "ScreenBridge", "state.bin")
 	if err := Save(p, sample()); err != nil {
 		t.Fatal(err)
 	}
@@ -102,5 +102,24 @@ func TestLoadRejectsInvalidIdentity(t *testing.T) {
 	s.IdentityPrivate = []byte{1, 2, 3}
 	if err := Save(p, s); err == nil {
 		t.Fatal("saving a malformed identity must fail")
+	}
+}
+
+// Review M7: Save must not tighten permissions of a directory it did not create
+// (e.g. -state ~/state.bin would otherwise chmod the home directory).
+func TestSaveDoesNotChmodExistingParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions")
+	}
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(filepath.Join(parent, "state.bin"), sample()); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(parent)
+	if fi.Mode().Perm() != 0o755 {
+		t.Fatalf("existing parent changed to %v", fi.Mode().Perm())
 	}
 }

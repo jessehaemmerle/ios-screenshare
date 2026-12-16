@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -174,11 +175,39 @@ func ValidateName(n string) error {
 		return errors.New("name: must be 1-64 bytes")
 	}
 	for _, r := range n {
-		if unicode.IsControl(r) || r == unicode.ReplacementChar {
-			return errors.New("name: control characters not allowed")
+		if disallowedInName(r) {
+			return errors.New("name: control or format characters not allowed")
 		}
 	}
 	return nil
+}
+
+// disallowedInName rejects control (Cc) and format (Cf: bidi overrides,
+// zero-width characters) code points, which could disguise a name.
+func disallowedInName(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar
+}
+
+// SanitizeName turns an untrusted display name into a valid one: drops
+// control/format characters, trims spaces, truncates to 64 bytes on a rune
+// boundary, and falls back to fallback if nothing is left.
+func SanitizeName(n, fallback string) string {
+	var b strings.Builder
+	for _, r := range strings.ToValidUTF8(n, "") {
+		if !disallowedInName(r) {
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	for len(out) > maxNameLen {
+		_, size := utf8.DecodeLastRuneInString(out)
+		out = out[:len(out)-size]
+	}
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return fallback
+	}
+	return out
 }
 
 func printableASCII(s string) bool {

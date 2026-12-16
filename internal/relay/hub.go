@@ -38,6 +38,9 @@ type Config struct {
 	BytesPerSec int
 	// IdleTimeout closes connections whose keepalive pings go unanswered.
 	IdleTimeout time.Duration
+	// ConnectsPerMinute limits new connections per client (IPv4 address or
+	// IPv6 /64).
+	ConnectsPerMinute int
 	// TrustProxy uses the last X-Forwarded-For entry as client IP. Enable
 	// only behind a reverse proxy that sets this header.
 	TrustProxy bool
@@ -48,11 +51,12 @@ type Config struct {
 // DefaultConfig returns conservative limits for a personal relay.
 func DefaultConfig() Config {
 	return Config{
-		MaxConnsPerIP: 16,
-		MaxRooms:      256,
-		MaxMessage:    66000,
-		BytesPerSec:   6 << 20, // 48 Mbit/s, far above a 1080p screen stream
-		IdleTimeout:   45 * time.Second,
+		MaxConnsPerIP:     16,
+		MaxRooms:          64, // worst case ~50 MiB of buffers, see TestDefaultLimitsFitMemoryBudget
+		ConnectsPerMinute: 60,
+		MaxMessage:        66000,
+		BytesPerSec:       6 << 20, // 48 Mbit/s, far above a 1080p screen stream
+		IdleTimeout:       45 * time.Second,
 	}
 }
 
@@ -73,6 +77,9 @@ func (c *Config) applyDefaults() {
 	if c.IdleTimeout <= 0 {
 		c.IdleTimeout = d.IdleTimeout
 	}
+	if c.ConnectsPerMinute <= 0 {
+		c.ConnectsPerMinute = d.ConnectsPerMinute
+	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
@@ -81,7 +88,7 @@ func (c *Config) applyDefaults() {
 const (
 	rolePhone  = 0
 	roleViewer = 1
-	queueLen   = 8
+	queueLen   = 4
 	roomIDLen  = 32
 )
 
@@ -136,6 +143,7 @@ type server struct {
 	mu    sync.Mutex
 	rooms map[roomID]*room
 	perIP map[string]int
+	rate  map[string][]time.Time // recent connect times per client bucket
 	mux   *http.ServeMux
 }
 
@@ -146,6 +154,7 @@ func NewServer(cfg Config) http.Handler {
 		cfg:   cfg,
 		rooms: make(map[roomID]*room),
 		perIP: make(map[string]int),
+		rate:  make(map[string][]time.Time),
 		mux:   http.NewServeMux(),
 	}
 	s.mux.HandleFunc("GET /v1/connect", s.handleConnect)
@@ -165,12 +174,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+// clientIP returns the rate-limit bucket of the client: the IPv4 address or
+// the IPv6 /64 (one host usually controls a whole /64).
 func (s *server) clientIP(r *http.Request) string {
 	if s.cfg.TrustProxy {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
 			if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
-				return ip.String()
+				return ipBucket(ip.String())
 			}
 		}
 	}
@@ -178,7 +189,18 @@ func (s *server) clientIP(r *http.Request) string {
 	if err != nil {
 		return r.RemoteAddr
 	}
-	return host
+	return ipBucket(host)
+}
+
+func ipBucket(host string) string {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return host
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
 func (s *server) authorized(r *http.Request) bool {
@@ -282,6 +304,25 @@ func (s *server) handleConnect(w http.ResponseWriter, r *http.Request) {
 func (s *server) reserveIP(ip string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
+	recent := s.rate[ip][:0]
+	for _, t := range s.rate[ip] {
+		if now.Sub(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= s.cfg.ConnectsPerMinute {
+		s.rate[ip] = recent
+		return false
+	}
+	s.rate[ip] = append(recent, now)
+	if len(s.rate) > 4096 { // bound the table; drop idle buckets
+		for k, v := range s.rate {
+			if len(v) == 0 || now.Sub(v[len(v)-1]) >= time.Minute {
+				delete(s.rate, k)
+			}
+		}
+	}
 	if s.perIP[ip] >= s.cfg.MaxConnsPerIP {
 		return false
 	}

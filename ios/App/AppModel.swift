@@ -75,9 +75,9 @@ final class PairingRun: ObservableObject {
     init(code: PairingPayload, identity: X25519Key, deviceName: String,
          onFinish: @escaping (Result<StoredPairing, Error>) -> Void) {
         self.code = code
-        let name = String(deviceName.prefix(64))
+        let name = sanitizeName(deviceName, fallback: "iPhone") // 64 UTF-8 bytes, like the PC checks
         queue.async { [queue] in
-            let c = PairingClient(code: code, deviceName: name.isEmpty ? "iPhone" : name, identity: identity, queue: queue) { url, token in
+            let c = PairingClient(code: code, deviceName: name, identity: identity, queue: queue) { url, token in
                 WebSocketRelayConnection(url: url, token: token, queue: queue)
             }
             c.start { result in

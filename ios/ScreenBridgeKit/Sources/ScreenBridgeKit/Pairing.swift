@@ -65,6 +65,21 @@ public func validateName(_ n: String) throws {
     }
 }
 
+/// Makes an untrusted display name valid: drops control/format characters,
+/// trims whitespace, truncates to 64 UTF-8 bytes on a character boundary.
+public func sanitizeName(_ n: String, fallback: String) -> String {
+    let cleaned = String(String.UnicodeScalarView(n.unicodeScalars.filter {
+        !CharacterSet.controlCharacters.contains($0) && $0 != "\u{FFFD}"
+    })).trimmingCharacters(in: .whitespaces)
+    var out = ""
+    for ch in cleaned {
+        if out.utf8.count + String(ch).utf8.count > 64 { break }
+        out.append(ch)
+    }
+    out = out.trimmingCharacters(in: .whitespaces)
+    return out.isEmpty ? fallback : out
+}
+
 /// Accepts wss:// URLs, and ws:// only to loopback (development).
 public func validateRelayURL(_ s: String) throws -> URL {
     guard let c = URLComponents(string: s), let host = c.host, !host.isEmpty,

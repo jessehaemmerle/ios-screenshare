@@ -72,12 +72,13 @@ func (p *pairingRun) attempt() error {
 			continue
 		}
 		var req proto.PairingRequest
-		if json.Unmarshal(payload, &req) != nil || proto.ValidateName(req.Name) != nil {
+		if json.Unmarshal(payload, &req) != nil {
 			p.m.log.Warn("pairing: rejected malformed request")
 			continue
 		}
 		// From here on the code is consumed: one authenticated attempt only.
-		return p.confirm(conn, res, peer, req.Name)
+		// The name is display-only; the user verifies the fingerprint.
+		return p.confirm(conn, res, peer, proto.SanitizeName(req.Name, "iPhone"))
 	}
 }
 

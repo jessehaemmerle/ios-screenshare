@@ -92,12 +92,10 @@ func Save(path string, s *State) error {
 		return fmt.Errorf("store: cannot encrypt state: %w", err)
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if !isWindows {
-		// The directory is dedicated to ScreenBridge; tighten it if it existed.
-		if err := os.Chmod(dir, 0o700); err != nil {
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		// Only a directory we create ourselves is made private; an existing
+		// one (e.g. the home directory for -state ~/x) keeps its mode.
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 	}

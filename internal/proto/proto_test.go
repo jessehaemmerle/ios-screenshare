@@ -281,3 +281,32 @@ func TestValidRoomID(t *testing.T) {
 		t.Fatal("short room must fail")
 	}
 }
+
+// Review M8: bidi overrides and zero-width characters could disguise a device
+// name in the pairing prompt.
+func TestValidateNameRejectsFormatCharacters(t *testing.T) {
+	for _, n := range []string{"iPhone\u202eenohP", "a\u200bb", "x\ufeff"} {
+		if ValidateName(n) == nil {
+			t.Errorf("%q accepted", n)
+		}
+	}
+	if ValidateName("iPhone von Jesse Hämmerle") != nil {
+		t.Error("normal name rejected")
+	}
+}
+
+// Review M6: names from the phone are sanitized instead of making the PC
+// silently ignore the pairing attempt.
+func TestSanitizeName(t *testing.T) {
+	cases := map[string]string{
+		"  iPhone\u202e  ":      "iPhone",
+		"":                      "iPhone",
+		"\u200b\u0007":          "iPhone",
+		strings.Repeat("ä", 40): strings.Repeat("ä", 32), // 64 bytes, cut at a rune boundary
+	}
+	for in, want := range cases {
+		if got := SanitizeName(in, "iPhone"); got != want || ValidateName(got) != nil {
+			t.Errorf("SanitizeName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

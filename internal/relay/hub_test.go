@@ -365,3 +365,41 @@ func TestHealthz(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
+
+// Review I2: the worst case (every room full, every peer with a full queue,
+// one message in flight and one being read) must fit far below the
+// container's 256 MiB limit (deploy/docker-compose.yml).
+func TestDefaultLimitsFitMemoryBudget(t *testing.T) {
+	d := DefaultConfig()
+	worst := int64(d.MaxRooms) * 2 * int64(queueLen+2) * d.MaxMessage
+	if worst > 128<<20 {
+		t.Fatalf("worst-case buffering %d MiB exceeds 128 MiB", worst>>20)
+	}
+}
+
+func TestIPv6ClientsAreBucketedBy64(t *testing.T) {
+	a, b := ipBucket("2001:db8:1:2::1"), ipBucket("2001:db8:1:2:ffff:ffff:ffff:ffff")
+	if a != b {
+		t.Fatalf("same /64 must share a bucket: %s vs %s", a, b)
+	}
+	if ipBucket("2001:db8:1:3::1") == a {
+		t.Fatal("different /64 must not share a bucket")
+	}
+	if ipBucket("192.0.2.7") != "192.0.2.7" {
+		t.Fatal("IPv4 is bucketed per address")
+	}
+}
+
+func TestConnectRateLimit(t *testing.T) {
+	cfg := testConfig()
+	cfg.ConnectsPerMinute = 3
+	srv := startServer(t, cfg)
+	for i := 0; i < 3; i++ {
+		c := mustDial(t, srv, newRoomID(t), "phone")
+		c.c.Close(websocket.StatusNormalClosure, "")
+	}
+	_, resp, err := dial(t, srv, newRoomID(t), "phone", "s3cret-token")
+	if err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("want 429 after exceeding the connect rate, got err=%v resp=%v", err, resp)
+	}
+}

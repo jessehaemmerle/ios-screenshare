@@ -1,5 +1,8 @@
 # Caddy obtains and renews the TLS certificate automatically.
 {$RELAY_DOMAIN} {
+	tls {
+		protocols tls1.3
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		-Server

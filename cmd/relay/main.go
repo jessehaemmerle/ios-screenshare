@@ -43,7 +43,7 @@ func run() error {
 		certFile    = flag.String("tls-cert", "", "TLS certificate file (PEM)")
 		keyFile     = flag.String("tls-key", "", "TLS private key file (PEM)")
 		maxPerIP    = flag.Int("max-conns-per-ip", 0, "concurrent connections per client IP (default 16)")
-		maxRooms    = flag.Int("max-rooms", 0, "concurrently open rooms (default 256)")
+		maxRooms    = flag.Int("max-rooms", 0, "concurrently open rooms (default 64)")
 		genToken    = flag.Bool("gen-token", false, "print a new random access token and exit")
 	)
 	flag.Parse()

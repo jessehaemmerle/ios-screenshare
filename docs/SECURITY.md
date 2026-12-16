@@ -38,7 +38,7 @@ flowchart LR
   end
   subgraph WindowsPC[Windows-PC]
     VIEW[screenbridge-viewer.exe<br/>Noise, DPAPI] --> ST[(state.bin<br/>DPAPI)]
-    VIEW -- "ws://127.0.0.1 (Token→Cookie, Host/Origin)" --> UI[Edge: WebCodecs-UI]
+    VIEW -- "ws://127.0.0.1 (Einmal-Token→Sitzungsgeheimnis, Host/Origin)" --> UI[Edge: WebCodecs-UI]
   end
   EXT -- "WSS/TLS 1.3 · B1" --> RELAY
   RELAY -- "WSS/TLS 1.3 · B2" --> VIEW
@@ -49,7 +49,7 @@ flowchart LR
 |---|---|
 | B1/B2 Endgerät ↔ Relay | TLS 1.3 (Transport), darin **Noise E2E** – der Relay ist außerhalb der Vertrauensgrenze |
 | B3 Kopplung | optischer Kanal (QR) überträgt PC-Public-Key + Einmal-Geheimnis; Fingerabdruck-Vergleich |
-| PC-Prozess ↔ Browser | nur `127.0.0.1`, exakte Host-/Origin-Prüfung, Einmal-Token → HttpOnly-Cookie, CSP |
+| PC-Prozess ↔ Browser | nur `127.0.0.1`, exakte Host-/Origin-Prüfung, Einmal-Token → Sitzungsgeheimnis (kein Cookie), CSP |
 | App ↔ Extension | gemeinsame Keychain-Zugriffsgruppe derselben App |
 
 ## 4. Kontrollen
@@ -75,9 +75,11 @@ flowchart LR
 - Räume mit 256-Bit-IDs; Sitzungsräume werden zufällig erzeugt und nur verschlüsselt übertragen
   (wer den QR-Code kennt, kennt den Sitzungsraum nicht).
 - Optionales Zugangstoken (`Authorization: Bearer`, ≥ 32 Zeichen, zeitkonstanter Vergleich).
-- Limits: Nachrichtengröße 66 000 B, Verbindungen pro IP, Räume, Rate pro Verbindung, Keepalive;
-  Gegendruck statt unbegrenzter Puffer. Browser-Origins werden abgelehnt.
-- Klartext-HTTP nur auf Loopback oder hinter TLS-Proxy; TLS ≥ 1.3; keine Inhalte, Tokens oder
+- Limits: Nachrichtengröße 66 000 B, 64 Räume, 16 Verbindungen und 60 Verbindungsaufbauten pro
+  Minute je IPv4-Adresse bzw. IPv6-/64, Rate pro Verbindung, Keepalive; Gegendruck statt
+  unbegrenzter Puffer. Der schlimmste Pufferbedarf (~50 MiB) liegt nachweislich unter dem
+  Container-Limit (Test `TestDefaultLimitsFitMemoryBudget`). Browser-Origins werden abgelehnt.
+- Klartext-HTTP nur auf Loopback oder hinter TLS-Proxy; TLS 1.3 (Relay und Caddy erzwingen es); keine Inhalte, Tokens oder
   vollständigen Raum-IDs in Logs (Caddy-Logs ohne URI/Header).
 - Container: distroless, nonroot, read-only, keine Capabilities.
 
@@ -85,9 +87,12 @@ flowchart LR
 - Lauscht ausschließlich auf `127.0.0.1` → keine Firewall-Freigabe, keine Admin-Rechte.
 - **DNS-Rebinding:** nur exakt `Host: 127.0.0.1:<port>` wird bedient.
 - **CSRF / Cross-Site-WebSocket-Hijacking:** exakte `Origin`-Prüfung für Login und WebSocket.
-- **Andere lokale Benutzer:** Zugriff nur mit Session-Cookie, das ausschließlich gegen ein
-  Einmal-Token (256 Bit, 10 min) aus dem Startprozess eingetauscht wird; Token steht nur im
-  URL-Fragment und wird sofort entfernt.
+- **Andere lokale Benutzer:** Zugriff nur mit einem Sitzungsgeheimnis, das ausschließlich gegen ein
+  Einmal-Token (256 Bit, 10 min) aus dem Startprozess eingetauscht wird. Das Token steht nur im
+  URL-Fragment und wird sofort entfernt. Das Geheimnis liegt im `sessionStorage` (pro Origin
+  **inklusive Port** getrennt) und wird als erste WebSocket-Nachricht geprüft; es läuft nach 24 h ab.
+  Bewusst **keine Cookies**: Cookies gelten für alle Ports von `127.0.0.1`, eine Seite auf einem
+  anderen lokalen Port hätte sie erhalten (Befund aus dem Sicherheits-Review, behoben).
 - **CSP** `default-src 'self'`, keine Inline-Skripte, `frame-ancestors 'none'`; Gerätenamen nur per
   `textContent`.
 - Browser darf dem iPhone nur `keyframe` und `quality` (mit Grenzen) senden.
@@ -99,6 +104,10 @@ flowchart LR
 - QR-Scan in der App statt URL-Schema (keine Übernahme durch fremde Apps).
 - Kodierung nur, solange ein authentifizierter Viewer verbunden ist; Ende nach 10 min ohne Viewer.
 - Strikte Prüfung aller Kopplungsdaten (nur `wss://`, keine Zugangsdaten in URLs, Namenslängen).
+- Gerätenamen ohne Steuer- und Formatzeichen (keine Bidi-Tricks im Bestätigungsdialog).
+- **Schlüsselbestätigung:** Der PC meldet „Überträgt“ erst nach dem ersten authentifizierten Record
+  des iPhones; eine verfälschte Handshake-Antwort blockiert das iPhone nicht, ausbleibende Antworten
+  führen zu einem neuen Handshake.
 
 ## 5. Top-Risiken
 
@@ -121,6 +130,9 @@ flowchart LR
   darauf nicht). Übertragung beenden, bevor man Passwörter eingibt.
 - **Replay einer alten Handshake-Nachricht** durch den Relay führt höchstens zu einem neuen,
   nicht abschließbaren Handshake (kurzer Verbindungsabbruch, kein Zugriff).
+- **Relay-Token im QR-Code:** Das Zugangstoken schützt nur die Bandbreite, nicht den Inhalt, und
+  steht in jedem Kopplungscode. Wer einen QR-Code gesehen hat, kann den Relay weiter nutzen (aber
+  nichts mitlesen). Nach einem Leck: neues Token setzen und die iPhones neu koppeln.
 - **Unsignierte Windows-`.exe`:** SmartScreen warnt; selbst bauen oder Prüfsummen (`SHA256SUMS`) vergleichen.
 
 ## 7. Annahmen
