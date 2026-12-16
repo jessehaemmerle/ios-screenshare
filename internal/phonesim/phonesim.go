@@ -143,6 +143,7 @@ type StreamOptions struct {
 	Config   *proto.VideoConfig      // default TestConfig()
 	Keyframe func() proto.VideoFrame // default TestFrame(true, 0)
 	Info     proto.Control           // sent at session start; default info{name}
+	Silent   bool                    // complete handshakes but never send records (tests)
 }
 
 // Stream is a running simulated broadcast.
@@ -254,6 +255,9 @@ func (p *Phone) serve(ctx context.Context, conn *link.Conn, pr *Pairing, opts St
 				t = tr
 				ra = proto.NewReassembler(proto.MaxRecord)
 				s.sessions.Add(1)
+				if opts.Silent {
+					continue
+				}
 				sendCtl(opts.Info)
 				sendRec(opts.Config.Marshal())
 				sendRec(opts.Keyframe().Marshal())

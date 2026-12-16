@@ -27,6 +27,9 @@ type Options struct {
 	Backoff      time.Duration // initial reconnect delay (default 1s, max 30s)
 	PairingTTL   time.Duration // validity of a pairing QR code (default 5m)
 	PingInterval time.Duration // session keepalive/RTT probe (default 2s)
+	// ConfirmTimeout: a session counts as established only once the phone's
+	// first authenticated record arrives within this time (default 5s).
+	ConfirmTimeout time.Duration
 }
 
 // Device states reported in Status.State.
@@ -112,6 +115,9 @@ func NewManager(opts Options, sink Sink) (*Manager, error) {
 	}
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = 2 * time.Second
+	}
+	if opts.ConfirmTimeout <= 0 {
+		opts.ConfirmTimeout = 5 * time.Second
 	}
 	st, err := store.Load(opts.StatePath)
 	if os.IsNotExist(err) {

@@ -83,3 +83,33 @@ final class PhoneSessionTests: XCTestCase {
         wait(for: [exp], timeout: 1.6)
     }
 }
+
+final class PhoneSessionHandshakeRecoveryTests: XCTestCase {
+    // Review I1: a forged/stale HS2 must not consume the pending handshake,
+    // and a missing HS2 must lead to a fresh HS1.
+    func testForgedReplyDoesNotConsumeHandshakeAndRetries() {
+        let queue = DispatchQueue(label: "test2")
+        var conn: FakeConnection?
+        let pairing = StoredPairing(relay: "wss://relay.example.com", token: "", pcName: "PC",
+                                    pcKey: X25519Key().publicKey, room: Fixtures.seq(32), pairedAt: Date())
+        let s = PhoneSession(pairing: pairing, identity: X25519Key(), info: Control(t: "info"), queue: queue,
+                             handshakeRetry: 0.2) { _, _ in
+            let c = FakeConnection()
+            conn = c
+            return c
+        }
+        queue.sync {
+            s.start()
+            conn?.onMessage?(.presence(true))
+            conn?.onMessage?(.binary([EnvelopeKind.sessionHS2.rawValue] + [UInt8](repeating: 7, count: 48)))
+            XCTAssertTrue(s.awaitingHandshake, "garbage HS2 must not consume the initiator")
+        }
+        let exp = expectation(description: "retry")
+        queue.asyncAfter(deadline: .now() + 0.6) {
+            let hs1 = conn?.sent.filter { $0.first == EnvelopeKind.sessionHS1.rawValue }.count ?? 0
+            XCTAssertGreaterThanOrEqual(hs1, 2, "HS1 must be retried when no valid HS2 arrives")
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 2)
+    }
+}

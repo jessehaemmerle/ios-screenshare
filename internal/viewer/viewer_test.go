@@ -496,3 +496,28 @@ func TestConfigureValidatesRelay(t *testing.T) {
 		t.Error("pairing without configured relay must fail")
 	}
 }
+
+// Review I1: a handshake that is not followed by an authenticated record
+// (stale/forged HS2 on the phone side) must not be reported as streaming,
+// and the viewer must force a fresh handshake.
+func TestHandshakeWithoutConfirmationIsNotConnected(t *testing.T) {
+	rs := startRelay(t, "")
+	m, rec, _ := newManager(t, rs, func(o *Options) { o.ConfirmTimeout = 300 * time.Millisecond })
+	phone, p := pair(t, m, rec, "iPhone")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := phone.Stream(ctx, p, phonesim.StreamOptions{Backoff: 100 * time.Millisecond, Silent: true})
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Sessions() < 3 && time.Now().Before(deadline) {
+		rec.mu.Lock()
+		st := rec.status[p.DeviceID()].State
+		rec.mu.Unlock()
+		if st == StateConnected {
+			t.Fatal("viewer reported Connected without any authenticated record")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s.Sessions() < 3 {
+		t.Fatalf("viewer did not force new handshakes (sessions=%d)", s.Sessions())
+	}
+}

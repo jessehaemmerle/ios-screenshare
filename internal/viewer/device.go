@@ -27,13 +27,18 @@ type deviceLink struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 
-	mu       sync.Mutex
-	status   Status
-	conn     *link.Conn
-	t        *session.Transport
-	gen      uint64 // session generation, bumps on every new handshake
-	pingID   uint64
-	pingSent time.Time
+	// sendMu orders "switch to new keys + send HS2" against control records,
+	// so nothing sealed with the old keys can follow a new HS2.
+	sendMu sync.Mutex
+
+	mu        sync.Mutex
+	status    Status
+	conn      *link.Conn
+	t         *session.Transport
+	confirmed bool   // first authenticated record of this session received
+	gen       uint64 // session generation, bumps on every new handshake
+	pingID    uint64
+	pingSent  time.Time
 }
 
 func newDeviceLink(m *Manager, d store.Device, relay, token string) *deviceLink {
@@ -121,6 +126,7 @@ func (l *deviceLink) serve(conn *link.Conn) {
 				l.m.log.Warn("session: decrypt failed, reconnecting", "device", l.id)
 				return
 			}
+			l.confirm()
 			rec, done, err := ra.Add(pt)
 			if err != nil {
 				l.m.log.Warn("session: bad record, reconnecting", "device", l.id, "err", err)
@@ -154,22 +160,51 @@ func (l *deviceLink) accept(conn *link.Conn, msg1 []byte) bool {
 	}
 	ctx, cancel := context.WithTimeout(l.ctx, 10*time.Second)
 	defer cancel()
-	if err := conn.Send(ctx, proto.KindSessionHS2, m2); err != nil {
-		return false
-	}
+	l.sendMu.Lock()
+	err = conn.Send(ctx, proto.KindSessionHS2, m2)
 	l.mu.Lock()
 	l.t = t
+	l.confirmed = false
 	l.gen++
+	gen := l.gen
+	l.mu.Unlock()
+	l.sendMu.Unlock()
+	if err != nil {
+		return false
+	}
+	// Not "connected" yet: only the phone's first authenticated record proves
+	// it accepted our HS2 (key confirmation). Without it, start over.
+	l.setStatus(func(s *Status) { *s = Status{State: StateWaiting} })
+	time.AfterFunc(l.m.opts.ConfirmTimeout, func() {
+		l.mu.Lock()
+		stale := l.gen == gen && !l.confirmed && l.conn == conn
+		l.mu.Unlock()
+		if stale {
+			l.m.log.Warn("session: phone did not confirm the handshake, reconnecting", "device", l.id)
+			conn.Close()
+		}
+	})
+	return true
+}
+
+// confirm marks the current session established on its first record.
+func (l *deviceLink) confirm() {
+	l.mu.Lock()
+	if l.confirmed {
+		l.mu.Unlock()
+		return
+	}
+	l.confirmed = true
 	gen := l.gen
 	l.mu.Unlock()
 	l.setStatus(func(s *Status) { *s = Status{State: StateConnected} })
 	go l.pinger(gen)
-	return true
 }
 
 func (l *deviceLink) endSession() {
 	l.mu.Lock()
 	l.t = nil
+	l.confirmed = false
 	l.gen++
 	l.mu.Unlock()
 	l.setStatus(func(s *Status) { *s = Status{State: StateWaiting} })
@@ -219,10 +254,12 @@ func (l *deviceLink) dispatch(rec []byte) {
 }
 
 func (l *deviceLink) sendControl(c proto.Control) error {
+	l.sendMu.Lock()
+	defer l.sendMu.Unlock()
 	l.mu.Lock()
-	conn, t := l.conn, l.t
+	conn, t, ok := l.conn, l.t, l.confirmed
 	l.mu.Unlock()
-	if conn == nil || t == nil {
+	if conn == nil || t == nil || !ok {
 		return errors.New("device not connected")
 	}
 	rec, err := proto.MarshalControl(c)

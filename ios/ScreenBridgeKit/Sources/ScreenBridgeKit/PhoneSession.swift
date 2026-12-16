@@ -43,12 +43,16 @@ public final class PhoneSession {
     private var backoff: TimeInterval = 1
     private var stopped = false
     private var generation = 0
+    private let handshakeRetry: TimeInterval
+    private var handshakeAttempt = 0
 
     /// Above this many unsent bytes, callers should skip frames.
     public static let maxBuffered = 1_500_000
 
+    /// - Parameter handshakeRetry: resend HS1 if no valid HS2 arrives in time.
     public init(pairing: StoredPairing, identity: X25519Key, info: Control, queue: DispatchQueue,
-                makeConnection: @escaping ConnectionFactory) {
+                handshakeRetry: TimeInterval = 5, makeConnection: @escaping ConnectionFactory) {
+        self.handshakeRetry = handshakeRetry
         self.pairing = pairing
         self.identity = identity
         self.info = info
@@ -57,6 +61,9 @@ public final class PhoneSession {
     }
 
     public var isLive: Bool { transport != nil }
+
+    /// A handshake was sent and no valid reply has arrived yet.
+    var awaitingHandshake: Bool { initiator != nil }
 
     /// True when a frame can be sent without growing the send buffer.
     public var canSendFrame: Bool { isLive && (conn?.bufferedBytes ?? .max) < Self.maxBuffered }
@@ -122,15 +129,7 @@ public final class PhoneSession {
         case .presence(true):
             transport = nil
             state = .waitingForViewer
-            do {
-                var ini = try NoiseInitiator(mode: .session, room: pairing.room, localStatic: identity,
-                                             remoteStatic: pairing.pcKey, psk: nil)
-                let m1 = try ini.writeMessage1(payload: [])
-                initiator = ini
-                conn?.send([EnvelopeKind.sessionHS1.rawValue] + m1)
-            } catch {
-                dropConnection()
-            }
+            startHandshake()
         case .presence(false):
             transport = nil
             initiator = nil
@@ -140,9 +139,10 @@ public final class PhoneSession {
             let payload = Array(b.dropFirst())
             switch kind {
             case .sessionHS2:
-                guard var ini = initiator else { return }
+                // readMessage2 works on a copy: a forged or stale HS2 leaves the
+                // pending handshake intact for the genuine reply.
+                guard var ini = initiator, let (_, t) = try? ini.readMessage2(payload) else { return }
                 initiator = nil
-                guard let (_, t) = try? ini.readMessage2(payload) else { return } // forged or stale
                 transport = t
                 reassembler = Reassembler()
                 state = .live
@@ -165,6 +165,26 @@ public final class PhoneSession {
             default:
                 return
             }
+        }
+    }
+
+    private func startHandshake() {
+        do {
+            var ini = try NoiseInitiator(mode: .session, room: pairing.room, localStatic: identity,
+                                         remoteStatic: pairing.pcKey, psk: nil)
+            let m1 = try ini.writeMessage1(payload: [])
+            initiator = ini
+            conn?.send([EnvelopeKind.sessionHS1.rawValue] + m1)
+        } catch {
+            dropConnection()
+            return
+        }
+        handshakeAttempt += 1
+        let attempt = handshakeAttempt, gen = generation
+        queue.asyncAfter(deadline: .now() + handshakeRetry) { [weak self] in
+            guard let self, self.generation == gen, self.handshakeAttempt == attempt,
+                  self.initiator != nil, self.transport == nil else { return }
+            self.startHandshake() // no valid HS2 arrived: try again
         }
     }
 
