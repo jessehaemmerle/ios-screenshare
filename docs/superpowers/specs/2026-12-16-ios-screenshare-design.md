@@ -93,7 +93,7 @@ iPhone                                    Internet                      Windows-
 
 - Kopplung: Viewer erzeugt Einmal-Geheimnis `psk` (32 B) und QR mit Relay-URL, Token,
   PC-Public-Key, `psk`, PC-Name; gültig 5 min, einmalig. Kopplungsraum = HKDF(psk).
-  iPhone ist Initiator von `Noise_IKpsk2_25519_AESGCM_SHA256`. Viewer zeigt Name +
+  iPhone ist Initiator von `Noise_IKpsk1_25519_AESGCM_SHA256`. Viewer zeigt Name +
   Fingerabdruck des iPhone-Schlüssels und verlangt Bestätigung; Antwort enthält zufällige
   Sitzungs-Raum-ID (verschlüsselt).
 - Sitzung: iPhone-Extension ist Initiator von `Noise_IK_25519_AESGCM_SHA256`; Viewer

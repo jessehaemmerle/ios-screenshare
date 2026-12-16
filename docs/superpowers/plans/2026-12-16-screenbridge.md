@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Noise-Protokollnamen exakt: `Noise_IKpsk2_25519_AESGCM_SHA256` (Kopplung), `Noise_IK_25519_AESGCM_SHA256` (Sitzung). iPhone ist immer Initiator.
+- Noise-Protokollnamen exakt: `Noise_IKpsk1_25519_AESGCM_SHA256` (Kopplung), `Noise_IK_25519_AESGCM_SHA256` (Sitzung). iPhone ist immer Initiator.
 - Prolog = `"ScreenBridge/1"` ‖ Modus-Byte (`0x01` Sitzung, `0x02` Kopplung) ‖ 32-Byte-Raum-ID.
 - Max. Noise-Nachricht 65 535 B; Relay-Max. Binärnachricht 66 000 B; Reassemblierung max. 8 MiB.
 - Kopplung: `psk` 32 B, gültig 5 min, einmalig, Bestätigung am PC erforderlich.

@@ -244,19 +244,19 @@ func TestParsePairingRejectsBadInput(t *testing.T) {
 		return s
 	}
 	cases := map[string]string{
-		"no prefix":          "SB2:abc",
-		"not base64":         "SB1:***",
-		"not json":           "SB1:aGVsbG8",
-		"http relay":         enc(func(p *PairingPayload) { p.Relay = "http://relay.example.com" }),
-		"plain ws remote":    enc(func(p *PairingPayload) { p.Relay = "ws://relay.example.com" }),
+		"no prefix":           "SB2:abc",
+		"not base64":          "SB1:***",
+		"not json":            "SB1:aGVsbG8",
+		"http relay":          enc(func(p *PairingPayload) { p.Relay = "http://relay.example.com" }),
+		"plain ws remote":     enc(func(p *PairingPayload) { p.Relay = "ws://relay.example.com" }),
 		"relay with userinfo": enc(func(p *PairingPayload) { p.Relay = "wss://u:p@relay.example.com" }),
-		"relay with query":   enc(func(p *PairingPayload) { p.Relay = "wss://relay.example.com/?x=1" }),
-		"zero key":           enc(func(p *PairingPayload) { p.PCKey = [32]byte{} }),
-		"zero psk":           enc(func(p *PairingPayload) { p.PSK = [32]byte{} }),
-		"control char name":  enc(func(p *PairingPayload) { p.Name = "PC\x00evil" }),
-		"long name":          enc(func(p *PairingPayload) { p.Name = strings.Repeat("x", 65) }),
-		"long token":         enc(func(p *PairingPayload) { p.Token = strings.Repeat("x", 257) }),
-		"too long overall":   "SB1:" + strings.Repeat("A", 2048),
+		"relay with query":    enc(func(p *PairingPayload) { p.Relay = "wss://relay.example.com/?x=1" }),
+		"zero key":            enc(func(p *PairingPayload) { p.PCKey = [32]byte{} }),
+		"zero psk":            enc(func(p *PairingPayload) { p.PSK = [32]byte{} }),
+		"control char name":   enc(func(p *PairingPayload) { p.Name = "PC\x00evil" }),
+		"long name":           enc(func(p *PairingPayload) { p.Name = strings.Repeat("x", 65) }),
+		"long token":          enc(func(p *PairingPayload) { p.Token = strings.Repeat("x", 257) }),
+		"too long overall":    "SB1:" + strings.Repeat("A", 2048),
 	}
 	for name, s := range cases {
 		if _, err := ParsePairing(s); err == nil {
